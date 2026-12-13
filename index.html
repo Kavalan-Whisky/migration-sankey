@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>人口遷移桑基圖（模擬示範資料）</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#10141c;color:#edf1f7}
+header,main,footer{max-width:1080px;margin:auto;padding:16px}h1{font-size:clamp(1.5rem,5vw,2.3rem);margin:.2em 0}
+.sub,.note{color:#aab6c6;line-height:1.65}.card{background:#18202e;border:1px solid #2b3a50;border-radius:14px;padding:14px;margin:12px 0}
+button,input{font:inherit}button{padding:9px 13px;border-radius:9px;border:1px solid #3c5478;background:#1d2c42;color:#fff;cursor:pointer}
+button.on{background:#2764a8}input[type=range]{width:100%;accent-color:#5aa9e6;height:32px}
+.row{display:flex;flex-wrap:wrap;gap:9px;align-items:center}.big{font-size:1.8rem;font-weight:800;color:#7fc4ff}
+svg{display:block;width:100%;height:auto}path.flow{cursor:pointer;transition:opacity .15s}text{fill:#edf1f7;font-family:system-ui,sans-serif}
+table{width:100%;border-collapse:collapse}td,th{padding:7px;border-bottom:1px solid #2b3a50;text-align:right}td:first-child,th:first-child{text-align:left}
+.pos{color:#7fe3a0;font-weight:700}.neg{color:#ff9d9d;font-weight:700}.warn{border:2px solid #f5b942;background:#2a2110;border-radius:12px;padding:12px;line-height:1.7}
+#info{min-height:3.2em;background:#101a29;border-radius:10px;padding:11px;line-height:1.6}
+footer{color:#93a3b8;font-size:.85rem;line-height:1.6}.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:.88rem;color:#c4d0de}
+.sw{display:inline-block;width:13px;height:13px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+</style></head><body>
+<header><h1>🔀 人口遷移桑基圖</h1>
+<p class="sub">左側為遷出縣市、右側為遷入縣市，帶寬代表遷移人數。點選或懸停任一流量帶查看細節；拖動年份滑桿，流量會以確定性規則變化。</p></header>
+<main>
+<section class="card warn"><b>⚠️ 模擬示範資料，非內政部統計。</b>本頁所有遷移數字均為程式生成的模擬示範資料，用來展示桑基圖讀法，<b>不是</b>內政部戶政司或任何官方統計，不可引用為真實遷移數據。</section>
+<section class="card">
+<div class="row" style="justify-content:space-between">
+<div>模擬年份：<span class="big" id="yearLabel">2025</span></div>
+<div class="row"><button id="grossBtn" class="on">總流量（Gross）</button><button id="netBtn">淨流量（Net）</button></div>
+</div>
+<input id="year" type="range" min="2015" max="2035" step="1" value="2025" aria-label="模擬年份">
+<div class="row" style="justify-content:space-between;color:#aab6c6"><span>2015</span><span>2020</span><span>2025</span><span>2030</span><span>2035</span></div>
+<p class="note" id="modeNote"></p>
+</section>
+<section class="card"><div id="chart" aria-label="人口遷移桑基圖"></div>
+<p class="legend" id="legend"></p><div id="info">點選或懸停一條流量帶，這裡會顯示遷出→遷入與模擬人數。</div></section>
+<section class="card"><h2>各縣市淨遷移（模擬）</h2><div style="overflow-x:auto"><table>
+<thead><tr><th>縣市</th><th>遷入（模擬人數）</th><th>遷出（模擬人數）</th><th>淨遷移</th></tr></thead>
+<tbody id="netTable"></tbody></table></div>
+<p class="note">淨遷移＝遷入−遷出。所有縣市淨遷移總和必為 0（封閉系統內部遷移），可用來檢查圖表是否合理。</p></section>
+</main>
+<footer>免責聲明：本頁為資料視覺化教育示範，全部數字為模擬示範資料，非內政部統計、非官方資料，不可作為研究、政策或新聞引用依據。真實人口遷移統計請查內政部戶政司全球資訊網。</footer>
+<script>
+"use strict";
+const REGIONS=["臺北市","新北市","桃園市","新竹市","臺中市","臺南市","高雄市","宜蘭縣"];
+const COLORS=["#5aa9e6","#7fc97f","#f2b04e","#c792ea","#ef7d7d","#4fd1c5","#f28bb4","#a8b8d8"];
+// 基準模擬流量矩陣 BASE[from][to]（人/年，模擬示範，非官方統計）
+const BASE=[
+[0,42000,14000,6000,9000,3500,5000,4500],
+[38000,0,16000,5000,8000,3000,4500,6000],
+[9000,13000,0,7000,6500,2200,3200,1800],
+[4500,4200,6500,0,5200,1800,2600,900],
+[7000,6500,5200,4800,0,6500,7000,1500],
+[2800,2600,2000,1500,5800,0,8200,700],
+[4200,4000,3000,2200,6800,7600,0,800],
+[3800,5200,1600,800,1400,650,750,0]];
+// 每條流量的年度趨勢（確定性）：往桃園/新竹/臺中略增，往臺北略減等（示意）
+function trend(i,j){
+ let t=0;
+ if(j===2||j===3)t+=0.012; if(j===4)t+=0.008; if(j===0)t-=0.010;
+ if(j===7)t+=0.006; if(i===0)t+=0.006;
+ return t+(((i*7+j*13)%5)-2)*0.002;
+}
+function flowsForYear(year){
+ const dy=year-2025;
+ return BASE.map((row,i)=>row.map((v,j)=>{
+  if(i===j||v===0)return 0;
+  const seasonal=1+0.03*Math.sin(year*1.7+i*2.3+j*0.9); // 確定性擾動
+  const f=Math.max(0.2,(1+trend(i,j)*dy)*seasonal);
+  return Math.round(v*f);
+ }));
+}
+function grossTotals(flows){
+ const n=flows.length,out=new Array(n).fill(0),inn=new Array(n).fill(0);
+ flows.forEach((row,i)=>row.forEach((v,j)=>{out[i]+=v;inn[j]+=v;}));
+ return{out,inn};
+}
+function netMigration(flows){const t=grossTotals(flows);return t.inn.map((v,i)=>v-t.out[i]);}
+function totalFlow(flows){return flows.reduce((s,row)=>s+row.reduce((a,b)=>a+b,0),0);}
+// 淨流量矩陣：每對只保留淨方向
+function netOnlyFlows(flows){
+ const n=flows.length,m=Array.from({length:n},()=>new Array(n).fill(0));
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
+  const net=flows[i][j]-flows[j][i];
+  if(net>0)m[i][j]=net;else if(net<0)m[j][i]=-net;
+ }
+ return m;
+}
+// 桑基版面：左節點依遷出、右節點依遷入，高度成比例；回傳節點與連結的 y 區間
+function sankeyLayout(flows,height,gap){
+ gap=gap==null?14:gap;height=height||560;
+ const n=flows.length,t=grossTotals(flows);
+ const totalOut=t.out.reduce((a,b)=>a+b,0),totalIn=t.inn.reduce((a,b)=>a+b,0);
+ const avail=height-gap*(n-1);
+ const scaleOut=totalOut?avail/totalOut:0,scaleIn=totalIn?avail/totalIn:0;
+ const left=[],right=[];let y=0;
+ for(let i=0;i<n;i++){const h=t.out[i]*scaleOut;left.push({index:i,y0:y,y1:y+h,total:t.out[i]});y+=h+gap;}
+ y=0;
+ for(let j=0;j<n;j++){const h=t.inn[j]*scaleIn;right.push({index:j,y0:y,y1:y+h,total:t.inn[j]});y+=h+gap;}
+ const leftCursor=left.map(d=>d.y0),rightCursor=right.map(d=>d.y0),links=[];
+ // 連結依流量大到小排，減少交叉視覺混亂（但游標推進需依固定順序逐條）
+ const pairs=[];
+ for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(flows[i][j]>0)pairs.push([i,j,flows[i][j]]);
+ pairs.sort((a,b)=>b[2]-a[2]);
+ pairs.forEach(([i,j,v])=>{
+  const lh=v*scaleOut,rh=v*scaleIn;
+  links.push({from:i,to:j,value:v,ly0:leftCursor[i],ly1:leftCursor[i]+lh,ry0:rightCursor[j],ry1:rightCursor[j]+rh});
+  leftCursor[i]+=lh;rightCursor[j]+=rh;
+ });
+ return{left,right,links,scaleOut,scaleIn,height,gap};
+}
+function linkPath(x0,x1,l){
+ const mx=(x0+x1)/2;
+ return "M"+x0+","+l.ly0+" C"+mx+","+l.ly0+" "+mx+","+l.ry0+" "+x1+","+l.ry0+
+        " L"+x1+","+l.ry1+" C"+mx+","+l.ry1+" "+mx+","+l.ly1+" "+x0+","+l.ly1+" Z";
+}
+const state={year:2025,mode:"gross",highlight:null};
+const $=id=>document.getElementById(id);
+function currentFlows(){const f=flowsForYear(state.year);return state.mode==="net"?netOnlyFlows(f):f;}
+function render(){
+ const flows=currentFlows(),gross=flowsForYear(state.year);
+ $("yearLabel").textContent=state.year;
+ $("grossBtn").classList.toggle("on",state.mode==="gross");
+ $("netBtn").classList.toggle("on",state.mode==="net");
+ $("modeNote").textContent=state.mode==="gross"
+  ?"總流量檢視：每一對縣市的雙向遷移都畫出，帶寬＝模擬遷移人數（總計約 "+totalFlow(flows).toLocaleString()+" 人次，模擬）。"
+  :"淨流量檢視：每對縣市只畫淨方向（雙向相抵後剩餘），帶寬明顯變細（淨流量總計約 "+totalFlow(flows).toLocaleString()+" 人，模擬）。";
+ const W=960,H=600,padTop=34,chartH=H-padTop-16,xL=150,xR=W-170,nodeW=18;
+ const layout=sankeyLayout(flows,chartH,14);
+ let s='<svg viewBox="0 0 '+W+" "+H+'" role="img" aria-label="桑基圖">';
+ s+='<text x="'+(xL-8)+'" y="20" text-anchor="end" font-size="15" font-weight="bold">遷出</text>';
+ s+='<text x="'+(xR+nodeW+8)+'" y="20" font-size="15" font-weight="bold">遷入</text>';
+ layout.links.forEach((l,idx)=>{
+  const dim=state.highlight&&!(state.highlight.from===l.from&&state.highlight.to===l.to);
+  s+='<path class="flow" data-idx="'+idx+'" d="'+linkPath(xL+nodeW,xR,{ly0:l.ly0+padTop,ly1:l.ly1+padTop,ry0:l.ry0+padTop,ry1:l.ry1+padTop})+
+     '" fill="'+COLORS[l.from]+'" opacity="'+(dim?0.08:0.5)+'" stroke="none"><title>'+
+     REGIONS[l.from]+" → "+REGIONS[l.to]+"：約 "+l.value.toLocaleString()+" 人（模擬）</title></path>";
+ });
+ layout.left.forEach(d=>{const y0=d.y0+padTop,h=Math.max(2,d.y1-d.y0);
+  s+='<rect x="'+xL+'" y="'+y0+'" width="'+nodeW+'" height="'+h+'" fill="'+COLORS[d.index]+'" rx="3"/>';
+  s+='<text x="'+(xL-8)+'" y="'+(y0+h/2+5)+'" text-anchor="end" font-size="15">'+REGIONS[d.index]+"</text>";
+  s+='<text x="'+(xL-8)+'" y="'+(y0+h/2+22)+'" text-anchor="end" font-size="11" fill="#aab6c6">'+d.total.toLocaleString()+"</text>";});
+ layout.right.forEach(d=>{const y0=d.y0+padTop,h=Math.max(2,d.y1-d.y0);
+  s+='<rect x="'+xR+'" y="'+y0+'" width="'+nodeW+'" height="'+h+'" fill="'+COLORS[d.index]+'" rx="3"/>';
+  s+='<text x="'+(xR+nodeW+8)+'" y="'+(y0+h/2+5)+'" font-size="15">'+REGIONS[d.index]+"</text>";
+  s+='<text x="'+(xR+nodeW+8)+'" y="'+(y0+h/2+22)+'" font-size="11" fill="#aab6c6">'+d.total.toLocaleString()+"</text>";});
+ s+="</svg>";
+ $("chart").innerHTML=s;
+ document.querySelectorAll("#chart path.flow").forEach(p=>{
+  const l=layout.links[+p.dataset.idx];
+  const show=()=>{state.highlight={from:l.from,to:l.to};
+   $("info").innerHTML="<b>"+REGIONS[l.from]+" → "+REGIONS[l.to]+"</b>：約 <b>"+l.value.toLocaleString()+
+    " 人</b>（"+state.year+" 年模擬示範資料，非官方統計）。反向流量約 "+
+    gross[l.to][l.from].toLocaleString()+" 人，兩地淨流向 "+
+    (gross[l.from][l.to]>=gross[l.to][l.from]?REGIONS[l.from]+" → "+REGIONS[l.to]:REGIONS[l.to]+" → "+REGIONS[l.from])+
+    " 約 "+Math.abs(gross[l.from][l.to]-gross[l.to][l.from]).toLocaleString()+" 人。";
+   renderKeepInfo();};
+  p.addEventListener("mouseenter",show);p.addEventListener("click",show);
+ });
+ $("legend").innerHTML=REGIONS.map((r,i)=>'<span><i class="sw" style="background:'+COLORS[i]+'"></i>'+r+"</span>").join("");
+ const t=grossTotals(gross),net=netMigration(gross);
+ const order=REGIONS.map((_,i)=>i).sort((a,b)=>net[b]-net[a]);
+ $("netTable").innerHTML=order.map(i=>"<tr><td>"+REGIONS[i]+"</td><td>"+t.inn[i].toLocaleString()+
+  "</td><td>"+t.out[i].toLocaleString()+'</td><td class="'+(net[i]>=0?"pos":"neg")+'">'+
+  (net[i]>=0?"+":"")+net[i].toLocaleString()+"</td></tr>").join("");
+}
+// 高亮重繪但保留 info 文字
+function renderKeepInfo(){const html=$("info").innerHTML;render();$("info").innerHTML=html;}
+function setYear(y){state.year=Math.max(2015,Math.min(2035,Math.round(y)));state.highlight=null;$("year").value=state.year;render();}
+function setMode(m){state.mode=m==="net"?"net":"gross";state.highlight=null;render();}
+function init(){
+ $("year").addEventListener("input",e=>setYear(+e.target.value));
+ $("grossBtn").addEventListener("click",()=>setMode("gross"));
+ $("netBtn").addEventListener("click",()=>setMode("net"));
+ render();
+}
+window.__app={REGIONS,COLORS,BASE,state,trend,flowsForYear,grossTotals,netMigration,totalFlow,netOnlyFlows,sankeyLayout,linkPath,currentFlows,setYear,setMode,render};
+init();
+</script></body></html>
